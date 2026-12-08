@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Face Recognition Attendance System</title>
+<style>
+  :root{--bg:#0f1419;--card:#1a212b;--line:#2a3441;--text:#e6edf3;--muted:#8b98a7;--accent:#00ff7f;--accent-ink:#04210f;--danger:#ff6b6b}
+  @media (prefers-color-scheme: light){:root{--bg:#f4f6f8;--card:#fff;--line:#d9dfe6;--text:#16202a;--muted:#5d6b79;--accent:#00a35a;--accent-ink:#fff;--danger:#c0392b}}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.5}
+  header{padding:28px 20px 8px;max-width:1100px;margin:auto}
+  h1{margin:0;font-size:1.6rem}
+  header p{margin:6px 0 0;color:var(--muted)}
+  main{max-width:1100px;margin:auto;padding:16px 20px 40px;display:grid;grid-template-columns:1.5fr 1fr;gap:18px}
+  @media(max-width:820px){main{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .card h2{margin:0 0 12px;font-size:1.05rem}
+  .stage{position:relative;background:#000;border-radius:10px;overflow:hidden;aspect-ratio:4/3}
+  .stage video,.stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+  .stage .ph{position:absolute;inset:0;display:grid;place-items:center;color:#8b98a7;text-align:center;padding:20px}
+  .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
+  button,.btn{font:inherit;border:1px solid var(--line);background:transparent;color:var(--text);padding:8px 14px;border-radius:8px;cursor:pointer}
+  button.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+  button.danger{color:var(--danger)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  input[type=text]{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);min-width:0;flex:1}
+  #status{margin-top:10px;font-size:.9rem;color:var(--muted);min-height:1.3em}
+  table{width:100%;border-collapse:collapse;font-size:.92rem}
+  th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line)}
+  th{color:var(--muted);font-weight:500}
+  .empty{color:var(--muted);font-size:.9rem;padding:6px 0}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .chip{background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:.85rem;display:inline-flex;gap:6px;align-items:center}
+  .chip button{border:0;padding:0;color:var(--danger);line-height:1}
+  .stack{display:grid;gap:18px;align-content:start}
+  footer{max-width:1100px;margin:auto;padding:0 20px 30px;color:var(--muted);font-size:.82rem}
+</style>
+</head>
+<body>
+<header>
+  <h1>Face Recognition Attendance System</h1>
+  <p>Browser version of the Python / OpenCV project. Everything runs on your device — no images or data are uploaded anywhere.</p>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Live camera</h2>
+    <div class="stage">
+      <video id="video" autoplay muted playsinline></video>
+      <canvas id="overlay"></canvas>
+      <div class="ph" id="placeholder">Camera is off. Add known faces, then press “Start camera”.</div>
+    </div>
+    <div class="row">
+      <button class="primary" id="startBtn">Start camera</button>
+      <button id="stopBtn" disabled>Stop (q)</button>
+    </div>
+    <div id="status">Loading face models…</div>
+  </section>
+
+  <div class="stack">
+    <section class="card">
+      <h2>Known faces</h2>
+      <div class="row" style="margin-top:0">
+        <label class="btn">Upload photos<input id="fileInput" type="file" accept="image/*" multiple hidden></label>
+        <span style="color:var(--muted);font-size:.85rem">Photos in <code>known_faces_folder/</code> load automatically. Uploads use the file name as the name.</span>
+      </div>
+      <div class="row">
+        <input type="text" id="nameInput" placeholder="Or type a name, then capture from camera">
+        <button id="captureBtn" disabled>Capture</button>
+      </div>
+      <div class="chips" id="chips"></div>
+    </section>
+
+    <section class="card">
+      <h2>Attendance — <span id="dateLabel"></span></h2>
+      <table>
+        <thead><tr><th>Name</th><th>Timestamp</th></tr></thead>
+        <tbody id="attBody"></tbody>
+      </table>
+      <div class="empty" id="attEmpty">No one marked present yet.</div>
+      <div class="row">
+        <button class="primary" id="csvBtn" disabled>Download CSV</button>
+        <button class="danger" id="clearBtn" disabled>Clear today</button>
+      </div>
+    </section>
+  </div>
+</main>
+<footer>Face data is stored only in this browser (localStorage). Only enrol people who have agreed to it.</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
+<script>
+const MODEL_URL = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/model/";
+const TOLERANCE = 0.6;              // same default as face_recognition.compare_faces
+const LOOP_MS = 150;
+
+const $ = id => document.getElementById(id);
+const video = $("video"), overlay = $("overlay"), statusEl = $("status");
+const today = new Date().toISOString().slice(0,10);
+const KNOWN_KEY = "fr_known_faces", ATT_KEY = "fr_attendance_" + today;
+
+let known = [];          // {name, descriptor: Float32Array}
+let attendance = [];     // {name, time}
+let running = false, modelsReady = false, timer = null, lastDetections = [];
+
+const tinyOpts = size => new faceapi.TinyFaceDetectorOptions({inputSize: size, scoreThreshold: 0.5});
+const setStatus = t => statusEl.textContent = t;
+
+/* ---------- storage ---------- */
+function loadStore(){
+  try{
+    known = JSON.parse(localStorage.getItem(KNOWN_KEY) || "[]").map(k => ({name:k.name, descriptor:new Float32Array(k.d), source:"custom"}));
+    attendance = JSON.parse(localStorage.getItem(ATT_KEY) || "[]");
+  }catch(e){ known = []; attendance = []; }
+}
+function saveKnown(){
+  try{ localStorage.setItem(KNOWN_KEY, JSON.stringify(known.filter(k => k.source === "custom").map(k => ({name:k.name, d:Array.from(k.descriptor)})))); }catch(e){}
+}
+function saveAtt(){ try{ localStorage.setItem(ATT_KEY, JSON.stringify(attendance)); }catch(e){} }
+
+/* ---------- UI rendering ---------- */
+function renderKnown(){
+  const box = $("chips"); box.textContent = "";
+  if(!known.length){ const d = document.createElement("div"); d.className="empty"; d.textContent="No faces enrolled yet."; box.appendChild(d); return; }
+  known.forEach((k,i) => {
+    const c = document.createElement("span"); c.className = "chip";
+    c.appendChild(document.createTextNode(k.name));
+    if(k.source === "custom"){
+      const x = document.createElement("button"); x.textContent = "✕"; x.title = "Remove";
+      x.onclick = () => { known.splice(i,1); saveKnown(); renderKnown(); };
+      c.appendChild(x);
+    }
+    box.appendChild(c);
+  });
+}
+function renderAtt(){
+  const body = $("attBody"); body.textContent = "";
+  attendance.forEach(a => {
+    const tr = document.createElement("tr");
+    [a.name, a.time].forEach(v => { const td = document.createElement("td"); td.textContent = v; tr.appendChild(td); });
+    body.appendChild(tr);
+  });
+  $("attEmpty").style.display = attendance.length ? "none" : "block";
+  $("csvBtn").disabled = $("clearBtn").disabled = !attendance.length;
+}
+
+/* ---------- enrolment ---------- */
+$("fileInput").addEventListener("change", async e => {
+  if(!modelsReady){ setStatus("Models still loading, try again in a moment."); return; }
+  let added = 0, failed = [];
+  for(const file of e.target.files){
+    const name = file.name.replace(/\.[^.]+$/, "");
+    try{
+      const img = await faceapi.bufferToImage(file);
+      const det = await faceapi.detectSingleFace(img, tinyOpts(608)).withFaceLandmarks().withFaceDescriptor();
+      if(det){ known.push({name, descriptor: det.descriptor, source:"custom"}); added++; } else failed.push(file.name);
+    }catch(err){ failed.push(file.name); }
+  }
+  e.target.value = "";
+  saveKnown(); renderKnown();
+  setStatus(`Added ${added} face(s).` + (failed.length ? ` No face found in: ${failed.join(", ")}` : ""));
+});
+
+$("captureBtn").addEventListener("click", async () => {
+  const name = $("nameInput").value.trim();
+  if(!name){ setStatus("Type a name first."); return; }
+  const det = await faceapi.detectSingleFace(video, tinyOpts(416)).withFaceLandmarks().withFaceDescriptor();
+  if(!det){ setStatus("No face detected — face the camera and try again."); return; }
+  known.push({name, descriptor: det.descriptor, source:"custom"});
+  saveKnown(); renderKnown(); $("nameInput").value = "";
+  setStatus(`Captured “${name}”.`);
+});
+
+/* ---------- recognition loop ---------- */
+function bestMatch(descriptor){
+  let best = {name:"Unknown", dist:Infinity};
+  for(const k of known){
+    const d = faceapi.euclideanDistance(k.descriptor, descriptor);
+    if(d < best.dist) best = {name:k.name, dist:d};
+  }
+  return best.dist <= TOLERANCE ? best.name : "Unknown";
+}
+function markPresent(name){
+  if(name === "Unknown" || attendance.some(a => a.name === name)) return;
+  attendance.push({name, time: new Date().toTimeString().slice(0,8)});
+  saveAtt(); renderAtt();
+}
+function drawBox(ctx, box, name){
+  const green = "rgb(0,255,127)";
+  ctx.lineWidth = 3; ctx.strokeStyle = green;
+  ctx.strokeRect(box.x, box.y, box.width, box.height);
+  ctx.font = "600 18px system-ui, sans-serif";
+  const w = ctx.measureText(name).width;
+  const ty = box.y > 30 ? box.y - 8 : box.y + box.height + 24;
+  ctx.fillStyle = green; ctx.fillRect(box.x - 2, ty - 20, w + 12, 28);
+  ctx.fillStyle = "#04210f"; ctx.fillText(name, box.x + 4, ty);
+}
+async function tick(){
+  if(!running) return;
+  if(video.readyState >= 2){
+    const dims = {width: video.videoWidth, height: video.videoHeight};
+    if(overlay.width !== dims.width){ overlay.width = dims.width; overlay.height = dims.height; }
+    const found = await faceapi.detectAllFaces(video, tinyOpts(320)).withFaceLandmarks().withFaceDescriptors();
+    const results = faceapi.resizeResults(found, dims);
+    const ctx = overlay.getContext("2d");
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    for(const r of results){
+      const name = known.length ? bestMatch(r.descriptor) : "Unknown";
+      markPresent(name);
+      drawBox(ctx, r.detection.box, name);
+    }
+  }
+  timer = setTimeout(tick, LOOP_MS);
+}
+
+/* ---------- camera ---------- */
+$("startBtn").addEventListener("click", async () => {
+  if(!modelsReady){ setStatus("Models still loading…"); return; }
+  if(!known.length) setStatus("Tip: no known faces yet — everyone will show as Unknown.");
+  try{
+    video.srcObject = await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280}, height:{ideal:720}}});
+  }catch(e){ setStatus("Error: Could not access the camera. Allow camera permission and use https."); return; }
+  await video.play();
+  $("placeholder").style.display = "none";
+  running = true; $("startBtn").disabled = true; $("stopBtn").disabled = false; $("captureBtn").disabled = false;
+  if(known.length) setStatus("Running — recognising faces…");
+  tick();
+});
+function stopCamera(){
+  running = false; clearTimeout(timer);
+  if(video.srcObject){ video.srcObject.getTracks().forEach(t => t.stop()); video.srcObject = null; }
+  overlay.getContext("2d").clearRect(0, 0, overlay.width, overlay.height);
+  $("placeholder").style.display = "grid";
+  $("startBtn").disabled = false; $("stopBtn").disabled = true; $("captureBtn").disabled = true;
+  setStatus("Camera stopped.");
+}
+$("stopBtn").addEventListener("click", stopCamera);
+document.addEventListener("keydown", e => { if(e.key === "q" && running && e.target.tagName !== "INPUT") stopCamera(); });
+
+/* ---------- attendance export ---------- */
+$("csvBtn").addEventListener("click", () => {
+  const esc = v => /[",\n]/.test(v) ? `"${v.replace(/"/g,'""')}"` : v;
+  const csv = ["Name,Timestamp", ...attendance.map(a => esc(a.name) + "," + a.time)].join("\r\n") + "\r\n";
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], {type:"text/csv"}));
+  a.download = `attendance_${today}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+});
+$("clearBtn").addEventListener("click", () => {
+  if(confirm("Clear today's attendance?")){ attendance = []; saveAtt(); renderAtt(); }
+});
+
+/* ---------- known_faces_folder (same idea as os.listdir in the Python version) ---------- */
+async function loadFolderFaces(){
+  let files = [];
+  try{
+    const r = await fetch("known_faces_folder/faces.json", {cache:"no-cache"});
+    if(!r.ok) throw new Error(r.status);
+    files = await r.json();
+  }catch(e){ return; }          // no manifest: only uploaded/captured faces are used
+  const failed = []; let done = 0;
+  for(const file of files){
+    const name = file.replace(/\.[^.]+$/, "");
+    setStatus(`Loading known faces… ${++done}/${files.length}`);
+    try{
+      const img = await faceapi.fetchImage("known_faces_folder/" + encodeURIComponent(file));
+      const det = await faceapi.detectSingleFace(img, tinyOpts(608)).withFaceLandmarks().withFaceDescriptor();
+      if(det) known.push({name, descriptor: det.descriptor, source:"folder"}); else failed.push(file);
+    }catch(e){ failed.push(file); }
+  }
+  renderKnown();
+  const loaded = known.filter(k => k.source === "folder").length;
+  setStatus(`Total known faces loaded: ${loaded}.` + (failed.length ? ` No face found in: ${failed.join(", ")}` : ""));
+}
+
+/* ---------- init ---------- */
+(async function init(){
+  $("dateLabel").textContent = today;
+  loadStore(); renderKnown(); renderAtt();
+  try{
+    await Promise.all([
+      faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+      faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+      faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
+    ]);
+    modelsReady = true;
+    setStatus("Models loaded.");
+    await loadFolderFaces();
+    if(!statusEl.textContent.startsWith("Total")) setStatus("Models loaded. Add known faces, then start the camera.");
+  }catch(e){
+    setStatus("Could not load face models. Check your internet connection and reload.");
+  }
+})();
+</script>
+</body>
+</html>
